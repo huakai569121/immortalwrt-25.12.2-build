@@ -226,6 +226,11 @@ jobs:
             echo "  OK   ${sym}=y"
           done
 
+          echo "===== 3.5) Ruby YJIT / rust 状态（保留 rust，不关闭）====="
+          grep -q '^CONFIG_RUBY_ENABLE_YJIT=y$' .config \
+            && echo "  INFO RUBY_ENABLE_YJIT=y → rust/host 会被编译（按用户要求保留）" \
+            || echo "  INFO RUBY_ENABLE_YJIT 未启用"
+
           echo "===== 4) 确认未预置本体（按用户选择）====="
           grep -q '^CONFIG_PACKAGE_luci-app-openclash=y$' .config \
             && { echo "WARN OpenClash 被预置了（预期只留支持库）"; } \
@@ -269,23 +274,35 @@ jobs:
             tail -40 oaf_prepare.log
           fi
 
-      - name: Preflight rust dependency (避免全编 78 分钟后才发现 rust 失败)
+      - name: Preflight rust host build (提前暴露真实错误)
         run: |
           cd openwrt
-          echo "===== rust 是否被选中 ====="
-          if grep -q '^CONFIG_PACKAGE_rust=y$' .config; then
-            echo "WARN: rust=y 被选中（用户不需要，可能经依赖链拉入）"
-            echo "--- 反向依赖（谁需要 rust）---"
-            grep -iE 'rust' .config | head -20
-            echo "--- 单包试编 rust（V=s，失败立即暴露真实原因）---"
-            timeout 900 make package/feeds/packages/rust/compile V=s > rust_preflight.log 2>&1
-            RC=$?
-            tail -40 rust_preflight.log
-            [ "$RC" -eq 0 ] || { echo "!! rust 单包编译失败（详见上方），提前中止，不浪费 78 分钟"; exit 1; }
-            echo "  OK rust 单包编译成功，继续"
-          else
-            echo "  OK rust 未被选中，无需编译"
+          echo "===== 磁盘空间（rust 编译很吃磁盘）====="
+          df -h / /home/runner 2>/dev/null | head -5
+          echo "===== rust 相关 .config 符号 ====="
+          grep -iE 'rust|YJIT|ZJIT' .config | head -20 || echo "  (无)"
+          echo "===== 定位 rust 包路径 ====="
+          RUST_DIR=""
+          for d in package/feeds/packages/rust feeds/packages/lang/rust; do
+            [ -f "$d/Makefile" ] && { RUST_DIR="$d"; echo "  找到: $d"; break; }
+          done
+          if [ -z "$RUST_DIR" ]; then
+            echo "  !! 找不到 rust 包定义"; exit 1
           fi
+          echo "===== 单包 V=s 试编 rust host（拿到真实错误）====="
+          set +e
+          timeout 1800 make "$RUST_DIR/host-compile" V=s > rust_preflight.log 2>&1
+          RC=$?
+          set -e
+          echo "--- rust 编译日志末尾 80 行 ---"
+          tail -80 rust_preflight.log
+          if [ "$RC" -ne 0 ]; then
+            echo "===== rust 编译失败，提取关键错误 ====="
+            grep -iE 'error|cannot|failed|no space|killed|fatal|panic' rust_preflight.log | tail -30
+            echo "!! rust host 编译失败（exit=$RC），提前中止，不再等全编 80 分钟"
+            exit 1
+          fi
+          echo "  OK rust host 单包编译成功（exit=0）"
 
       - name: Download dl sources (parallel)
         run: |
