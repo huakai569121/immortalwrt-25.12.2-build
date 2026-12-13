@@ -279,10 +279,10 @@ jobs:
           echo "===== 确认 .config 有效（否则会触发 menuconfig 死在 CI）====="
           grep -q '^CONFIG_TARGET_x86_64=y$' .config || { echo "!! .config 无效"; exit 1; }
           echo "  OK .config 有效"
-          echo "===== 单包 V=s 编译 rust host（顶层 make target，OpenWrt 标准方式）====="
+          echo "===== 单包 V=s 编译 rust（顶层 make target，compile 会同时编 host 版）====="
           echo "===== BEGIN RUST BUILD LOG ====="
           set +e
-          make package/feeds/packages/rust/host-compile V=s 2>&1 | tail -300
+          make package/feeds/packages/rust/compile V=s 2>&1 | tail -300
           RC=${PIPESTATUS[0]}
           set -e
           echo "===== END RUST BUILD LOG (exit=$RC) ====="
