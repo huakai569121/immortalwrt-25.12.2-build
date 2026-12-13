@@ -226,10 +226,15 @@ jobs:
             echo "  OK   ${sym}=y"
           done
 
-          echo "===== 3.5) Ruby YJIT / rust 状态（保留 rust，不关闭）====="
-          grep -q '^CONFIG_RUBY_ENABLE_YJIT=y$' .config \
-            && echo "  INFO RUBY_ENABLE_YJIT=y → rust/host 会被编译（按用户要求保留）" \
-            || echo "  INFO RUBY_ENABLE_YJIT 未启用"
+          echo "===== 3.5) rust 依赖溯源：Passwall 的 Rust 选项必须关闭 ====="
+          for sym in \
+            CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client \
+            CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server ; do
+            grep -q "^${sym}=y$" .config \
+              && { echo "ERROR: ${sym}=y 会拉入 rust/host 导致全编失败，必须关闭"; exit 1; } \
+              || echo "  OK ${sym} 已关闭"
+          done
+          echo "  INFO rust 工具链保留在 menuconfig/源码树（未删除），但不被无关插件拉入编译"
 
           echo "===== 4) 确认未预置本体（按用户选择）====="
           grep -q '^CONFIG_PACKAGE_luci-app-openclash=y$' .config \
