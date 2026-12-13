@@ -269,6 +269,24 @@ jobs:
             tail -40 oaf_prepare.log
           fi
 
+      - name: Preflight rust dependency (避免全编 78 分钟后才发现 rust 失败)
+        run: |
+          cd openwrt
+          echo "===== rust 是否被选中 ====="
+          if grep -q '^CONFIG_PACKAGE_rust=y$' .config; then
+            echo "WARN: rust=y 被选中（用户不需要，可能经依赖链拉入）"
+            echo "--- 反向依赖（谁需要 rust）---"
+            grep -iE 'rust' .config | head -20
+            echo "--- 单包试编 rust（V=s，失败立即暴露真实原因）---"
+            timeout 900 make package/feeds/packages/rust/compile V=s > rust_preflight.log 2>&1
+            RC=$?
+            tail -40 rust_preflight.log
+            [ "$RC" -eq 0 ] || { echo "!! rust 单包编译失败（详见上方），提前中止，不浪费 78 分钟"; exit 1; }
+            echo "  OK rust 单包编译成功，继续"
+          else
+            echo "  OK rust 未被选中，无需编译"
+          fi
+
       - name: Download dl sources (parallel)
         run: |
           cd openwrt
