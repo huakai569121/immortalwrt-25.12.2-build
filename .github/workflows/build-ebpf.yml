@@ -80,6 +80,27 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: Remove rust from build tree (源码编译 rustc+LLVM 在 4 核 runner 反复失败，用户已确认删除编译路径)
+        run: |
+          cd openwrt
+          echo "===== 删除 rust 包（仅从本次编译树移除，官方仓库仍在）====="
+          echo "  说明：rust 源码在 GitHub 官方 packages 仓库完好保留，随时可恢复；"
+          echo "        这里只从本次编译树移除，避免 ruby 4.0 YJIT / Passwall 等依赖触发"
+          echo "        rustc 241MB 源码 + LLVM 从源码编译（4 核 runner 上反复失败）。"
+          rm -rf feeds/packages/lang/rust
+          rm -f package/feeds/packages/rust
+          # 确认删干净
+          if [ -d "feeds/packages/lang/rust" ] || [ -e "package/feeds/packages/rust" ]; then
+            echo "!! rust 未删干净"; exit 1
+          fi
+          echo "  OK rust 已从编译树移除"
+          echo "===== 确认其他 Rust 应用包也不在启用状态 ====="
+          # 这些包若被启用会因找不到 rust 而在 defconfig 立即报错（快速暴露，好过 1 小时后挂）
+          for d in feeds/packages/net/shadowsocks-rust feeds/packages/net/rustdesk-server \
+                   feeds/packages/utils/librespeed-cli-rust; do
+            [ -e "$d" ] && echo "  WARN $d 仍存在（若被启用会因缺 rust 报错）"
+          done
+
       - name: Verify native fullcone support (no third-party patch)
         run: |
           cd openwrt
@@ -288,32 +309,27 @@ jobs:
           [ "$AVAIL" -lt 20000 ] && { echo "!! 可用磁盘 ${AVAIL}MB < 20GB，OpenWrt 全编可能撑爆"; exit 1; }
           echo "  OK 可用 ${AVAIL}MB"
 
-          echo "===== 2) rust host 是否会被拉入（历史踩坑点）====="
-          # rust 是重型 host 工具链，2 分钟就失败会让全编白跑 80 分钟。
-          # 触发源历史上有两个：Passwall 的 Shadowsocks-Rust 子选项、Ruby 4.0 YJIT。
-          RUST_TRIGGER=0
+          echo "===== 2) 确认 rust 已从编译树移除 ====="
+          # rust 已在 feeds 步骤删除（rustrustc+LLVM 从源码编译在 4 核 runner 反复失败）
+          # 若这里发现 rust 目录还在，说明删除步骤失效，立即中止
+          if [ -d "feeds/packages/lang/rust" ] || [ -e "package/feeds/packages/rust" ]; then
+            echo "!! rust 包目录仍存在，删除步骤失效"
+            exit 1
+          fi
+          echo "  OK rust 包已从编译树移除"
+          echo "--- 检查是否有包仍试图依赖 rust（defconfig 阶段会暴露）---"
+          RUST_DEP=0
           for sym in \
             CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client \
             CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server \
             CONFIG_PACKAGE_shadowsocks-rust-sslocal \
             CONFIG_PACKAGE_shadowsocks-rust-ssserver \
             CONFIG_PACKAGE_rustdesk-server \
-            CONFIG_PACKAGE_librespeed-cli-rust ; do
-            if grep -q "^${sym}=y$" .config; then
-              echo "  !! ${sym}=y → 会拉入 rust/host 编译器"
-              RUST_TRIGGER=1
-            fi
+            CONFIG_PACKAGE_librespeed-cli-rust \
+            CONFIG_PACKAGE_rust ; do
+            grep -q "^${sym}=y$" .config && { echo "  !! ${sym}=y（依赖已删除的 rust）"; RUST_DEP=1; }
           done
-          if grep -q '^CONFIG_PACKAGE_rust=y$' .config; then
-            echo "  !! CONFIG_PACKAGE_rust=y → rust 工具链显式启用"
-            RUST_TRIGGER=1
-          fi
-          if [ "$RUST_TRIGGER" -eq 0 ]; then
-            echo "  OK 无包触发 rust/host（rust 工具链保留在源码树但未启用）"
-          else
-            echo "!! 检测到 rust 触发源，请检查 seed config 是否漏关"
-            exit 1
-          fi
+          [ "$RUST_DEP" -eq 0 ] && echo "  OK 无包依赖 rust" || { echo "!! 有包依赖 rust，会编译失败"; exit 1; }
 
           echo "===== 3) 全部 host-compile 包扫描（列出会编译的 host 工具）====="
           # 从 .config 推导需要 host 版本的包；只打印，不阻断（便于人工发现异常）
