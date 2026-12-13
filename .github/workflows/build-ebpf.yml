@@ -165,6 +165,18 @@ jobs:
           cp ../configs/ebpf.config .config
           make defconfig
 
+          echo "===== 0) eBPF buildroot 符号（必须全部 =y）====="
+          for sym in \
+            CONFIG_KERNEL_XDP_SOCKETS \
+            CONFIG_KERNEL_BPF_EVENTS \
+            CONFIG_KERNEL_KPROBES \
+            CONFIG_KERNEL_KPROBE_EVENTS \
+            CONFIG_KERNEL_BPF_STREAM_PARSER \
+            CONFIG_KERNEL_CGROUPS ; do
+            grep -q "^${sym}=y$" .config || { echo "ERROR: ${sym} 未启用（buildroot 符号缺失会导致 kmod 依赖不满足）"; grep -n "$sym" .config | head -3; exit 1; }
+            echo "  OK   ${sym}=y"
+          done
+
           echo "===== 1) eBPF/dae 关键 kmod（必须全部 =y）====="
           for sym in \
             CONFIG_PACKAGE_kmod-sched-core \
