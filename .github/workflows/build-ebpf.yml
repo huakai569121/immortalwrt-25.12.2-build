@@ -80,23 +80,6 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Diagnose rust host build (V=s，日志直接输出，定位真实根因)
-        run: |
-          cd openwrt
-          echo "===== rust 包路径 ====="
-          ls -d feeds/packages/lang/rust package/feeds/packages/rust 2>/dev/null || true
-          echo "===== 用正确 target 单包 V=s 编译 rust host，日志直接输出到 workflow ====="
-          echo "（不重定向到文件，确保错误能在 GitHub 页面直接看到）"
-          echo "===== BEGIN RUST BUILD LOG ====="
-          set +e
-          make -j1 package/feeds/packages/rust/host-compile V=s 2>&1 | tail -400
-          RC=${PIPESTATUS[0]}
-          set -e
-          echo "===== END RUST BUILD LOG (exit=$RC) ====="
-          echo "===== 真实错误提取 ====="
-          echo "rust exit=$RC"
-          exit "$RC"
-
       - name: Verify native fullcone support (no third-party patch)
         run: |
           cd openwrt
@@ -279,6 +262,29 @@ jobs:
             grep -q "^${sym}=y$" .config || { echo "  DROPPED ${sym}"; MISSING=$((MISSING+1)); }
           done < <(grep '^CONFIG_PACKAGE_.*=y$' ../configs/ebpf.config | sed 's/=y$//')
           echo "被 defconfig 丢弃的符号数: $MISSING（打印出来便于人工核对）"
+
+      - name: Diagnose rust host build with V=s (defconfig 后，有 .config，日志直接输出)
+        run: |
+          cd openwrt
+          echo "===== 确认 .config 存在 ====="
+          ls -l .config | head -1
+          echo "===== rust 包路径 ====="
+          ls -d feeds/packages/lang/rust 2>/dev/null || echo "MISSING"
+          echo "===== 预防性修复：关闭 LLVM CI 下载（截图建议，可能根因）====="
+          # rust Makefile 硬编码 --set=llvm.download-ci-llvm=true
+          # 改为 false → 从源码编 LLVM，避免 CI 下载失败（编译变慢但更稳）
+          sed -i 's/--set=llvm.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' \
+            feeds/packages/lang/rust/Makefile
+          grep -n 'download-ci-llvm' feeds/packages/lang/rust/Makefile
+          echo "===== 单包 V=s 编译 rust host（进入包目录，用日志里看到的真实调用方式）====="
+          echo "===== BEGIN RUST BUILD LOG ====="
+          set +e
+          make -C feeds/packages/lang/rust host-compile V=s 2>&1 | tail -300
+          RC=${PIPESTATUS[0]}
+          set -e
+          echo "===== END RUST BUILD LOG (exit=$RC) ====="
+          echo "rust host build exit=$RC"
+          exit "$RC"
 
       - name: Fast preflight (firewall4 + OAF prepare)
         run: |
