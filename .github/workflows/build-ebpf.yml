@@ -125,7 +125,7 @@ jobs:
           chmod +x openwrt/files/etc/uci-defaults/*
           cat openwrt/files/etc/uci-defaults/zz-chs-defaults
 
-      - name: Enable full eBPF kernel options (2B: cgroup BPF / uprobes / cls-act)
+      - name: Enable full eBPF kernel options (cgroup BPF, uprobes, cls-act)
         run: |
           cd openwrt
           # 用户要求 2B：eBPF 尽量全开。OpenWrt 的 target/linux/generic/config-6.12
