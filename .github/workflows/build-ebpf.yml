@@ -279,35 +279,56 @@ jobs:
             tail -40 oaf_prepare.log
           fi
 
-      - name: Preflight rust host build (提前暴露真实错误)
+      - name: Preflight heavy host toolchains (编译前总检，避免 80 分钟后才发现)
         run: |
           cd openwrt
-          echo "===== 磁盘空间（rust 编译很吃磁盘）====="
+          echo "===== 1) 磁盘空间 ====="
           df -h / /home/runner 2>/dev/null | head -5
-          echo "===== rust 相关 .config 符号 ====="
-          grep -iE 'rust|YJIT|ZJIT' .config | head -20 || echo "  (无)"
-          echo "===== 定位 rust 包路径 ====="
-          RUST_DIR=""
-          for d in package/feeds/packages/rust feeds/packages/lang/rust; do
-            [ -f "$d/Makefile" ] && { RUST_DIR="$d"; echo "  找到: $d"; break; }
+          AVAIL=$(df -m / | awk 'NR==2{print $4}')
+          [ "$AVAIL" -lt 20000 ] && { echo "!! 可用磁盘 ${AVAIL}MB < 20GB，OpenWrt 全编可能撑爆"; exit 1; }
+          echo "  OK 可用 ${AVAIL}MB"
+
+          echo "===== 2) rust host 是否会被拉入（历史踩坑点）====="
+          # rust 是重型 host 工具链，2 分钟就失败会让全编白跑 80 分钟。
+          # 触发源历史上有两个：Passwall 的 Shadowsocks-Rust 子选项、Ruby 4.0 YJIT。
+          RUST_TRIGGER=0
+          for sym in \
+            CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client \
+            CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server \
+            CONFIG_PACKAGE_shadowsocks-rust-sslocal \
+            CONFIG_PACKAGE_shadowsocks-rust-ssserver \
+            CONFIG_PACKAGE_rustdesk-server \
+            CONFIG_PACKAGE_librespeed-cli-rust ; do
+            if grep -q "^${sym}=y$" .config; then
+              echo "  !! ${sym}=y → 会拉入 rust/host 编译器"
+              RUST_TRIGGER=1
+            fi
           done
-          if [ -z "$RUST_DIR" ]; then
-            echo "  !! 找不到 rust 包定义"; exit 1
+          if grep -q '^CONFIG_PACKAGE_rust=y$' .config; then
+            echo "  !! CONFIG_PACKAGE_rust=y → rust 工具链显式启用"
+            RUST_TRIGGER=1
           fi
-          echo "===== 单包 V=s 试编 rust host（拿到真实错误）====="
-          set +e
-          timeout 1800 make "$RUST_DIR/host-compile" V=s > rust_preflight.log 2>&1
-          RC=$?
-          set -e
-          echo "--- rust 编译日志末尾 80 行 ---"
-          tail -80 rust_preflight.log
-          if [ "$RC" -ne 0 ]; then
-            echo "===== rust 编译失败，提取关键错误 ====="
-            grep -iE 'error|cannot|failed|no space|killed|fatal|panic' rust_preflight.log | tail -30
-            echo "!! rust host 编译失败（exit=$RC），提前中止，不再等全编 80 分钟"
+          if [ "$RUST_TRIGGER" -eq 0 ]; then
+            echo "  OK 无包触发 rust/host（rust 工具链保留在源码树但未启用）"
+          else
+            echo "!! 检测到 rust 触发源，请检查 seed config 是否漏关"
             exit 1
           fi
-          echo "  OK rust host 单包编译成功（exit=0）"
+
+          echo "===== 3) 全部 host-compile 包扫描（列出会编译的 host 工具）====="
+          # 从 .config 推导需要 host 版本的包；只打印，不阻断（便于人工发现异常）
+          grep '^CONFIG_PACKAGE_.*=y$' .config \
+            | sed 's/^CONFIG_PACKAGE_//;s/=y$//' \
+            | grep -iE 'rust|go-|golang|cargo|node|npm' \
+            | head -20 | sed 's/^/  host工具候选: /' || echo "  无重型 host 工具链候选"
+
+          echo "===== 4) 关键 kmod 依赖完整性（buildroot 符号）====="
+          for sym in CONFIG_KERNEL_XDP_SOCKETS CONFIG_KERNEL_BPF_EVENTS CONFIG_KERNEL_KPROBES; do
+            grep -q "^${sym}=y$" .config || { echo "  !! ${sym} 未启用"; exit 1; }
+          done
+          echo "  OK 内核 BPF/XDP 依赖完整"
+
+          echo "===== 预检全部通过，可以开始全编 ====="
 
       - name: Download dl sources (parallel)
         run: |
