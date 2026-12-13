@@ -263,32 +263,6 @@ jobs:
           done < <(grep '^CONFIG_PACKAGE_.*=y$' ../configs/ebpf.config | sed 's/=y$//')
           echo "被 defconfig 丢弃的符号数: $MISSING（打印出来便于人工核对）"
 
-      - name: Diagnose rust host build with V=s (defconfig 后，有 .config，日志直接输出)
-        run: |
-          cd openwrt
-          echo "===== 确认 .config 存在 ====="
-          ls -l .config | head -1
-          echo "===== rust 包路径 ====="
-          ls -d feeds/packages/lang/rust 2>/dev/null || echo "MISSING"
-          echo "===== 预防性修复：关闭 LLVM CI 下载（截图建议，可能根因）====="
-          # rust Makefile 硬编码 --set=llvm.download-ci-llvm=true
-          # 改为 false → 从源码编 LLVM，避免 CI 下载失败（编译变慢但更稳）
-          sed -i 's/--set=llvm.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' \
-            feeds/packages/lang/rust/Makefile
-          grep -n 'download-ci-llvm' feeds/packages/lang/rust/Makefile
-          echo "===== 确认 .config 有效（否则会触发 menuconfig 死在 CI）====="
-          grep -q '^CONFIG_TARGET_x86_64=y$' .config || { echo "!! .config 无效"; exit 1; }
-          echo "  OK .config 有效"
-          echo "===== 单包 V=s 编译 rust（顶层 make target，compile 会同时编 host 版）====="
-          echo "===== BEGIN RUST BUILD LOG ====="
-          set +e
-          make package/feeds/packages/rust/compile V=s 2>&1 | tail -300
-          RC=${PIPESTATUS[0]}
-          set -e
-          echo "===== END RUST BUILD LOG (exit=$RC) ====="
-          echo "rust host build exit=$RC"
-          exit "$RC"
-
       - name: Fast preflight (firewall4 + OAF prepare)
         run: |
           cd openwrt
@@ -314,7 +288,13 @@ jobs:
           [ "$AVAIL" -lt 20000 ] && { echo "!! 可用磁盘 ${AVAIL}MB < 20GB，OpenWrt 全编可能撑爆"; exit 1; }
           echo "  OK 可用 ${AVAIL}MB"
 
-          echo "===== 2) rust 已在专门的诊断步骤中用 V=s 单包验证，此处略过 ====="
+          echo "===== 2) ★ 核心修复：Ruby YJIT 必须关闭（否则拉 rust/host 编译失败）====="
+          if grep -q '^CONFIG_RUBY_ENABLE_YJIT=y$' .config; then
+            echo "!! RUBY_ENABLE_YJIT=y → 会拉 rust/host（ruby 4.0 默认开），必须关闭"
+            exit 1
+          fi
+          echo "  OK RUBY_ENABLE_YJIT 已关闭（与 24.10 ruby 3.x 成功模式一致）"
+          echo "--- 其他 rust 触发源扫描 ---"
           RUST_DEP=0
           for sym in \
             CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client \
