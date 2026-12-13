@@ -46,7 +46,9 @@ jobs:
           sudo apt-get install -y -qq build-essential clang flex bison g++ gperf \
             gcc-multilib g++-multilib gettext git libssl-dev libelf-dev python3 \
             python3-setuptools rsync swig unzip zlib1g-dev file wget curl \
-            elfutils
+            dwarves bc
+          # dwarves 提供新版 pahole（CONFIG_DEBUG_INFO_BTF 必需；旧的 elfutils 版太旧会被 Kconfig 丢弃）
+          command -v pahole && pahole --version || echo "WARN pahole 未找到"
 
       - name: Clone ImmortalWrt v25.12.2
         run: |
@@ -56,13 +58,18 @@ jobs:
           echo "内核版本: $(grep KERNEL_PATCHVER target/linux/x86/Makefile)"
 
       # ---------- 跨 run 缓存 ----------
+      # ★ 2026-12-13 优化：key 去掉配置 hash，改固定版本号。
+      #   原因：之前 key 含 hashFiles(ebpf.config)，每次改配置 hash 就变 → 缓存永久失效；
+      #   且 cache key 带 run_id 导致每个 run 都写新缓存、缓存池迅速膨胀。
+      #   ccache 自身按编译器输入(源码+参数)哈希命中，改配置只会让相关文件重编，不会污染，
+      #   所以固定 key 是安全的（ccache 会自判命中率）。
       - name: Restore ccache
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-ebpf-${{ hashFiles('configs/ebpf.config') }}-${{ github.run_id }}
+          key: ccache-ebpf-v1
           restore-keys: |
-            ccache-ebpf-${{ hashFiles('configs/ebpf.config') }}-
+            ccache-ebpf-v1-
             ccache-ebpf-
             ccache-fwx-
 
@@ -70,8 +77,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: openwrt/dl
-          key: dl-ebpf-${{ hashFiles('configs/ebpf.config') }}
+          key: dl-ebpf-v1
           restore-keys: |
+            dl-ebpf-v1-
             dl-ebpf-
             dl-fwx-
 
@@ -143,8 +151,9 @@ jobs:
             CGROUPS SECURITY CGROUP_BPF BPF_LSM BPF_STREAM_PARSER \
             KPROBES UPROBES KPROBE_EVENTS BPF_EVENTS \
             NET_CLS_ACT NET_CLS_BPF NET_ACT_BPF NETFILTER_XT_MATCH_BPF \
-            XDP_SOCKETS BPF_SYSCALL BPF_JIT \
-            DEBUG_INFO DEBUG_INFO_BTF ; do
+            XDP_SOCKETS BPF_SYSCALL BPF_JIT ; do
+          # 注意：DEBUG_INFO/DEBUG_INFO_BTF 不在这里改——它们必须在顶层 .config 用
+          # CONFIG_KERNEL_DEBUG_INFO* 打开（见 seed config），改内核 config-6.12 会被 Kconfig 丢弃。
             if grep -q "^# CONFIG_${sym} is not set$" "$CFG"; then
               sed -i "s/^# CONFIG_${sym} is not set$/CONFIG_${sym}=y/" "$CFG"
               echo "  ENABLED CONFIG_${sym}=y (原 not set)"
@@ -255,17 +264,19 @@ jobs:
           [ "$WIFI_LEFT" -eq 0 ] || exit 1
           echo "  OK 无线已剔除"
 
-          echo "===== 5.5) BTF 必须启用（dae CO-RE 硬性依赖）====="
-          # 内核选项通过直接改 target/linux/generic/config-6.12 生效（不是 .config 的 CONFIG_KERNEL_*）
-          KCFG="target/linux/generic/config-6.12"
-          if grep -q '^CONFIG_DEBUG_INFO_BTF=y$' "$KCFG"; then
-            echo "  OK CONFIG_DEBUG_INFO_BTF=y（内核将自带 /sys/kernel/btf/vmlinux）"
-            grep -E '^CONFIG_DEBUG_INFO(_BTF)?=y$' "$KCFG"
-          else
-            echo "!! CONFIG_DEBUG_INFO_BTF 未在内核 config 启用——dae 无法加载 eBPF，中止"
-            grep -iE 'DEBUG_INFO_BTF' "$KCFG" | head -5
+          echo "===== 5.5) BTF 必须启用（照搬 fanwrt 成功配方）====="
+          # BTF 在顶层 .config 用 CONFIG_KERNEL_* 打开（不是内核 config-6.12）
+          echo "--- .config 里 KERNEL_DEBUG 相关 ---"
+          grep -E '^CONFIG_KERNEL_DEBUG' .config || echo "NONE"
+          if ! grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' .config; then
+            echo "!! 未启用 CONFIG_KERNEL_DEBUG_INFO_BTF —— 终止，避免白等"
             exit 1
           fi
+          if grep -q '^CONFIG_KERNEL_DEBUG_INFO_REDUCED=y$' .config; then
+            echo "!! KERNEL_DEBUG_INFO_REDUCED 仍为 y，会否决 BTF —— 终止"
+            exit 1
+          fi
+          echo "  ✅ BTF 选项 OK（BTF=y 且 REDUCED 已关）"
 
           echo "===== 6) 统计 ====="
           grep '^CONFIG_TARGET_ROOTFS_PARTSIZE=' .config
