@@ -80,26 +80,22 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Remove rust from build tree (源码编译 rustc+LLVM 在 4 核 runner 反复失败，用户已确认删除编译路径)
+      - name: Diagnose rust host build (V=s，日志直接输出，定位真实根因)
         run: |
           cd openwrt
-          echo "===== 删除 rust 包（仅从本次编译树移除，官方仓库仍在）====="
-          echo "  说明：rust 源码在 GitHub 官方 packages 仓库完好保留，随时可恢复；"
-          echo "        这里只从本次编译树移除，避免 ruby 4.0 YJIT / Passwall 等依赖触发"
-          echo "        rustc 241MB 源码 + LLVM 从源码编译（4 核 runner 上反复失败）。"
-          rm -rf feeds/packages/lang/rust
-          rm -f package/feeds/packages/rust
-          # 确认删干净
-          if [ -d "feeds/packages/lang/rust" ] || [ -e "package/feeds/packages/rust" ]; then
-            echo "!! rust 未删干净"; exit 1
-          fi
-          echo "  OK rust 已从编译树移除"
-          echo "===== 确认其他 Rust 应用包也不在启用状态 ====="
-          # 这些包若被启用会因找不到 rust 而在 defconfig 立即报错（快速暴露，好过 1 小时后挂）
-          for d in feeds/packages/net/shadowsocks-rust feeds/packages/net/rustdesk-server \
-                   feeds/packages/utils/librespeed-cli-rust; do
-            [ -e "$d" ] && echo "  WARN $d 仍存在（若被启用会因缺 rust 报错）"
-          done
+          echo "===== rust 包路径 ====="
+          ls -d feeds/packages/lang/rust package/feeds/packages/rust 2>/dev/null || true
+          echo "===== 用正确 target 单包 V=s 编译 rust host，日志直接输出到 workflow ====="
+          echo "（不重定向到文件，确保错误能在 GitHub 页面直接看到）"
+          echo "===== BEGIN RUST BUILD LOG ====="
+          set +e
+          make -j1 package/feeds/packages/rust/host-compile V=s 2>&1 | tail -400
+          RC=${PIPESTATUS[0]}
+          set -e
+          echo "===== END RUST BUILD LOG (exit=$RC) ====="
+          echo "===== 真实错误提取 ====="
+          echo "rust exit=$RC"
+          exit "$RC"
 
       - name: Verify native fullcone support (no third-party patch)
         run: |
@@ -309,15 +305,7 @@ jobs:
           [ "$AVAIL" -lt 20000 ] && { echo "!! 可用磁盘 ${AVAIL}MB < 20GB，OpenWrt 全编可能撑爆"; exit 1; }
           echo "  OK 可用 ${AVAIL}MB"
 
-          echo "===== 2) 确认 rust 已从编译树移除 ====="
-          # rust 已在 feeds 步骤删除（rustrustc+LLVM 从源码编译在 4 核 runner 反复失败）
-          # 若这里发现 rust 目录还在，说明删除步骤失效，立即中止
-          if [ -d "feeds/packages/lang/rust" ] || [ -e "package/feeds/packages/rust" ]; then
-            echo "!! rust 包目录仍存在，删除步骤失效"
-            exit 1
-          fi
-          echo "  OK rust 包已从编译树移除"
-          echo "--- 检查是否有包仍试图依赖 rust（defconfig 阶段会暴露）---"
+          echo "===== 2) rust 已在专门的诊断步骤中用 V=s 单包验证，此处略过 ====="
           RUST_DEP=0
           for sym in \
             CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client \
